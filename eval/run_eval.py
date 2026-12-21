@@ -9,7 +9,7 @@ from urllib.request import Request, urlopen
 
 def main() -> None:
     cases = json.loads(Path(__file__).with_name("qa.json").read_text(encoding="utf-8"))
-    base_url = os.getenv("NOTES_QA_URL", "http://localhost:8000").rstrip("/")
+    base_url = os.getenv("DOCCITE_URL", "http://localhost:8000").rstrip("/")
     correct = 0
     for case in cases:
         body = json.dumps({"question": case["question"]}).encode("utf-8")

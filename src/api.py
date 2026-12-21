@@ -10,7 +10,7 @@ from src.config import settings
 from src.ingest import read_pdf
 from src.retrieve import create_store, retrieve
 
-app = FastAPI(title="notes-qa")
+app = FastAPI(title="DocCite")
 _store = None
 
 

@@ -1,4 +1,4 @@
-# notes-qa
+# DocCite
 
 [![tests](https://github.com/VEDANg04/notes-qa/actions/workflows/tests.yml/badge.svg)](https://github.com/VEDANg04/notes-qa/actions/workflows/tests.yml)
 
@@ -77,7 +77,7 @@ Docker: copy `.env.example` to `.env`, set any needed values, then run `docker c
 
 Run tests with `pytest`. The API tests mock the LLM; the chunking and retrieval tests use a tiny generated PDF fixture.
 
-Set `NOTES_QA_URL` to evaluate a different local API URL. Edit `eval/qa.json` to match other evaluation PDFs.
+Set `DOCCITE_URL` to evaluate a different local API URL. Edit `eval/qa.json` to match other evaluation PDFs.
 
 ## Limitations
 
