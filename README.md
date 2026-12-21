@@ -11,13 +11,15 @@ DocCite is a retrieval-augmented generation (RAG) service. It reads your PDFs, i
 
 ![DocCite demo: uploading a PDF and asking questions with cited pages](docs/demo.gif)
 
+<sub>Recorded from the live app with `llama3.2` on Ollama; loading waits are shortened.</sub>
+
 ## Highlights
 
 - **Grounded answers with citations.** Each answer lists the file name and page number it came from.
 - **Says "I don't know".** If nothing relevant is retrieved, or the model can't answer from the context, it returns a fixed fallback with no sources.
 - **Local first.** Runs fully offline with Ollama (`llama3.2` by default); OpenAI is one setting away.
 - **Safe ingestion.** Re-uploading an identical PDF is skipped, a changed PDF replaces its old chunks, and a batch with one unreadable PDF saves nothing. Index writes are atomic and locked, so concurrent uploads can't corrupt it.
-- **Measured.** An evaluation script checks that answers cite the expected page for 15 known questions.
+- **Measured.** An evaluation script checks that answers cite the expected page for 15 known questions: currently 12/15 (80%).
 - **Tested and containerized.** Pytest suite with a mocked LLM, GitHub Actions CI and a Docker Compose setup.
 
 ## How it works
@@ -120,8 +122,9 @@ curl -X POST http://localhost:8000/ask \
 
 ```sh
 python eval/run_eval.py
-# Correct cited pages: N/15 (…%)
 ```
+
+**Current result: 12/15 (80%) correct cited pages** with `llama3.2` (Ollama) and `all-MiniLM-L6-v2`, measured on 2026-12-21. All three misses are questions where the model answered "I don't know" even though the right page was retrieved: chunk overlap, vector storage, and the fallback sentence itself.
 
 Set `DOCCITE_URL` to evaluate a different API URL. The evaluation scores citations (file and page), not the wording of answers.
 
