@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DocCite</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --card: #ffffff; --ink: #1d1d1f; --muted: #6b6b70;
+    --line: #e4e4e0; --accent: #2f5bea; --accent-soft: #e8eefd; --error: #b42318;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 720px; margin: 0 auto; padding: 48px 20px 64px; }
+  h1 { font-size: 28px; margin: 0; letter-spacing: -0.01em; }
+  .tagline { color: var(--muted); margin: 4px 0 32px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 20px; margin-bottom: 16px;
+  }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 0 0 12px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  input[type=text] {
+    flex: 1; font: inherit; padding: 10px 12px; border: 1px solid var(--line);
+    border-radius: 8px; background: #fff; color: var(--ink);
+  }
+  input[type=text]:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+  button {
+    font: inherit; font-weight: 600; padding: 10px 16px; border: 0; border-radius: 8px;
+    background: var(--accent); color: #fff; cursor: pointer; white-space: nowrap;
+  }
+  button:disabled { opacity: 0.55; cursor: default; }
+  .file-label {
+    flex: 1; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 8px;
+    color: var(--muted); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .file-label.has-file { color: var(--ink); border-style: solid; }
+  #file-input { display: none; }
+  .status { font-size: 14px; color: var(--muted); margin-top: 10px; min-height: 21px; }
+  .status.error { color: var(--error); }
+  #answer-card[hidden] { display: none; }
+  #answer-text { margin: 0 0 14px; white-space: pre-wrap; font-size: 17px; }
+  .sources { display: flex; flex-wrap: wrap; gap: 8px; }
+  .source {
+    font-size: 13px; font-weight: 600; padding: 4px 10px; border-radius: 999px;
+    background: var(--accent-soft); color: var(--accent);
+  }
+  .no-sources { font-size: 14px; color: var(--muted); }
+  footer { margin-top: 28px; font-size: 13px; color: var(--muted); }
+  footer a { color: inherit; }
+</style>
+</head>
+<body>
+<main>
+  <h1>DocCite</h1>
+  <p class="tagline">Ask questions about your PDFs. Every answer cites the file and page it came from.</p>
+
+  <section class="card">
+    <h2>1. Add PDFs</h2>
+    <form id="upload-form" class="row">
+      <label for="file-input" id="file-label" class="file-label">Choose PDF files…</label>
+      <input id="file-input" type="file" accept="application/pdf,.pdf" multiple>
+      <button id="upload-button" type="submit" disabled>Upload</button>
+    </form>
+    <div id="upload-status" class="status" role="status"></div>
+  </section>
+
+  <section class="card">
+    <h2>2. Ask a question</h2>
+    <form id="ask-form" class="row">
+      <input id="question" type="text" placeholder="e.g. When is the project meeting?" autocomplete="off">
+      <button id="ask-button" type="submit">Ask</button>
+    </form>
+    <div id="ask-status" class="status" role="status"></div>
+  </section>
+
+  <section id="answer-card" class="card" hidden aria-live="polite">
+    <h2>Answer</h2>
+    <p id="answer-text"></p>
+    <div id="sources" class="sources"></div>
+  </section>
+
+  <footer>Uses the <code>/ingest</code> and <code>/ask</code> endpoints. API docs at <a href="docs">/docs</a>.</footer>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+
+  function setStatus(el, text, isError = false) {
+    el.textContent = text;
+    el.classList.toggle("error", isError);
+  }
+
+  async function errorText(response) {
+    try {
+      const body = await response.json();
+      if (typeof body.detail === "string") return body.detail;
+    } catch (_) { /* fall through */ }
+    return `Request failed (HTTP ${response.status})`;
+  }
+
+  $("file-input").addEventListener("change", () => {
+    const files = $("file-input").files;
+    const label = $("file-label");
+    label.textContent = files.length
+      ? Array.from(files, (f) => f.name).join(", ")
+      : "Choose PDF files…";
+    label.classList.toggle("has-file", files.length > 0);
+    $("upload-button").disabled = files.length === 0;
+  });
+
+  $("upload-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const files = $("file-input").files;
+    if (!files.length) return;
+    const data = new FormData();
+    for (const file of files) data.append("files", file);
+    $("upload-button").disabled = true;
+    setStatus($("upload-status"), "Reading and indexing…");
+    try {
+      const response = await fetch("ingest", { method: "POST", body: data });
+      if (!response.ok) throw new Error(await errorText(response));
+      const result = await response.json();
+      const fileWord = result.files === 1 ? "file" : "files";
+      const chunkWord = result.chunks === 1 ? "chunk" : "chunks";
+      setStatus($("upload-status"), `Indexed ${result.files} ${fileWord} (${result.chunks} new ${chunkWord}).`);
+    } catch (err) {
+      setStatus($("upload-status"), err.message, true);
+    } finally {
+      $("upload-button").disabled = false;
+    }
+  });
+
+  $("ask-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const question = $("question").value.trim();
+    if (!question) return;
+    $("ask-button").disabled = true;
+    $("answer-card").hidden = true;
+    setStatus($("ask-status"), "Searching your documents…");
+    try {
+      const response = await fetch("ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question }),
+      });
+      if (!response.ok) throw new Error(await errorText(response));
+      const result = await response.json();
+      $("answer-text").textContent = result.answer;
+      const sources = $("sources");
+      sources.replaceChildren();
+      if (result.sources.length === 0) {
+        const none = document.createElement("span");
+        none.className = "no-sources";
+        none.textContent = "No sources cited.";
+        sources.append(none);
+      }
+      for (const source of result.sources) {
+        const chip = document.createElement("span");
+        chip.className = "source";
+        chip.textContent = `${source.file_name} · p. ${source.page_number}`;
+        sources.append(chip);
+      }
+      $("answer-card").hidden = false;
+      setStatus($("ask-status"), "");
+    } catch (err) {
+      setStatus($("ask-status"), err.message, true);
+    } finally {
+      $("ask-button").disabled = false;
+    }
+  });
+</script>
+</body>
+</html>

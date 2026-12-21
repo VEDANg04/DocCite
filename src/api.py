@@ -6,6 +6,7 @@ import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from src.answer import LLMUnavailableError, answer_question, is_unknown_answer
@@ -14,6 +15,7 @@ from src.ingest import read_pdf
 from src.retrieve import create_store, retrieve
 
 app = FastAPI(title="DocCite")
+STATIC_DIR = Path(__file__).parent / "static"
 _store = None
 _store_lock = threading.Lock()
 
@@ -30,6 +32,12 @@ def get_store():
 
 class AskRequest(BaseModel):
     question: str
+
+
+@app.get("/", include_in_schema=False)
+def home():
+    """Serve the single-page web UI for uploading PDFs and asking questions."""
+    return FileResponse(STATIC_DIR / "index.html")
 
 
 @app.get("/health")
