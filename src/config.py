@@ -16,6 +16,7 @@ class Settings:
     chunk_overlap: int = int(os.getenv("CHUNK_OVERLAP", "100"))
     top_k: int = int(os.getenv("TOP_K", "4"))
     similarity_threshold: float = float(os.getenv("SIMILARITY_THRESHOLD", "0.25"))
+    hybrid_search: bool = os.getenv("HYBRID_SEARCH", "true").lower() not in {"0", "false", "no", "off"}
     embedding_model: str = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
     llm_provider: str = os.getenv("LLM_PROVIDER", "ollama").lower()
     ollama_model: str = os.getenv("OLLAMA_MODEL", "llama3.2")

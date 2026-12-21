@@ -19,7 +19,8 @@ DocCite is a retrieval-augmented generation (RAG) service. It reads your PDFs, i
 - **Says "I don't know".** If nothing relevant is retrieved, or the model can't answer from the context, it returns a fixed fallback with no sources.
 - **Local first.** Runs fully offline with Ollama (`llama3.2` by default); OpenAI is one setting away.
 - **Safe ingestion.** Re-uploading an identical PDF is skipped, a changed PDF replaces its old chunks, and a batch with one unreadable PDF saves nothing. Index writes are atomic and locked, so concurrent uploads can't corrupt it.
-- **Measured.** An evaluation script checks that answers cite the expected page for 15 known questions: currently 12/15 (80%).
+- **Hybrid search.** Vector similarity and BM25 keyword scores are fused, so questions worded far from the page text still find it.
+- **Measured.** An evaluation script checks cited pages for 15 known questions and refusals for 18 unanswerable ones: currently 14/15 (93%) cited correctly and 18/18 refused.
 - **Tested and containerized.** Pytest suite with a mocked LLM, GitHub Actions CI and a Docker Compose setup.
 
 ## How it works
@@ -35,8 +36,8 @@ flowchart LR
     D --> E[(FAISS index<br/>+ metadata.json<br/>file, page, hash)]
 
     subgraph Ask["Ask: POST /ask"]
-        F[Question] --> G[Embed question]
-        G --> H[Top 4 chunks<br/>cosine ≥ 0.25]
+        F[Question] --> G[Embed question<br/>+ BM25 keywords]
+        G --> H[Top 4 chunks<br/>cosine ≥ 0.25 or keyword match,<br/>fused by rank]
         H --> I[LLM: Ollama or OpenAI<br/>answer only from context]
         I --> J[Answer + file/page<br/>citations]
     end
@@ -46,8 +47,8 @@ flowchart LR
 
 1. **Ingest.** `pypdf` extracts text page by page. Each page is split into overlapping character chunks, so every chunk keeps the file name and page it came from.
 2. **Index.** `sentence-transformers/all-MiniLM-L6-v2` turns each chunk into a normalized vector. FAISS stores the vectors for inner-product (cosine) search; `metadata.json` stores the text, file, page and file hash.
-3. **Retrieve.** The question is embedded with the same model. The top 4 chunks above a 0.25 similarity threshold become the context.
-4. **Answer.** The LLM gets a system prompt that allows answers only from that context. The API returns the answer with the unique file/page pairs of the chunks it used.
+3. **Retrieve.** The question is embedded with the same model and also scored against every chunk with BM25 keywords. A chunk qualifies if its cosine similarity is at least 0.25 or it shares a keyword with the question; the two rankings are merged with reciprocal rank fusion and the top 4 chunks become the context.
+4. **Answer.** The LLM gets a system prompt that allows answers only from that context, at temperature 0. The API returns the answer with the unique file/page pairs of the chunks it used.
 
 ## Quickstart
 
@@ -118,13 +119,25 @@ curl -X POST http://localhost:8000/ask \
 
 ## Evaluation
 
-`eval/qa.json` holds 15 questions about `eval/notes.pdf`, each with the page that should be cited. With the API running and the sample PDF ingested:
+`eval/qa.json` holds 15 questions about `eval/notes.pdf`, each with the page that should be cited. `eval/unanswerable.json` holds 18 questions the PDF can't answer, where the right result is "I don't know" with no citations. With the API running and the sample PDF ingested:
 
 ```sh
-python eval/run_eval.py
+python eval/run_eval.py          # EVAL_VERBOSE=1 prints every question
 ```
 
-**Current result: 12/15 (80%) correct cited pages** with `llama3.2` (Ollama) and `all-MiniLM-L6-v2`, measured on 2026-12-21. All three misses are questions where the model answered "I don't know" even though the right page was retrieved: chunk overlap, vector storage, and the fallback sentence itself.
+**Current result** with `llama3.2` (Ollama, temperature 0) and `all-MiniLM-L6-v2`, measured on 2026-12-21:
+
+| Retrieval | Correct page among citations | Correct page cited first | Unanswerable refused |
+| --- | --- | --- | --- |
+| Vector only (`HYBRID_SEARCH=false`) | 12/15 (80%) | 11/15 (73%) | 18/18 |
+| **Hybrid: vector + BM25 (default)** | **14/15 (93%)** | **13/15 (87%)** | **18/18** |
+
+What the misses were and what fixed them:
+
+- **"How much overlap is used between chunks?"** and **"Where are the vectors stored?"** The right page scored only 0.24 and 0.15 cosine similarity, under the 0.25 threshold, so nothing was retrieved and the model was never asked. The words "overlap" and "vectors" are on the page, so BM25 finds it. Lowering the threshold instead would have let weak matches through for every question.
+- **"What fallback sentence does the document state?"** Hybrid search now retrieves the right page, but the correct answer is DocCite's own "I don't know" sentence, so the API treats it as a refusal. Two fixes were tried and not kept: a separate `NO_ANSWER` marker made the model cite pages for 2 of the 18 unanswerable questions, and JSON output (`{"found": ...}`) still refused this question. Refusing reliably matters more than this one question, so it stays a known miss.
+
+The set is small (one 3-page PDF), so treat these numbers as a regression check, not a benchmark.
 
 Set `DOCCITE_URL` to evaluate a different API URL. The evaluation scores citations (file and page), not the wording of answers.
 
@@ -136,7 +149,8 @@ All settings come from environment variables or `.env`:
 | --- | --- | --- |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `500` / `100` | Characters per chunk and overlap between chunks |
 | `TOP_K` | `4` | Chunks passed to the LLM |
-| `SIMILARITY_THRESHOLD` | `0.25` | Minimum cosine similarity for a chunk to count |
+| `SIMILARITY_THRESHOLD` | `0.25` | Minimum cosine similarity for a chunk to count by vector alone |
+| `HYBRID_SEARCH` | `true` | Also match chunks by BM25 keywords and fuse the rankings; `false` for vector only |
 | `EMBEDDING_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Sentence Transformers model |
 | `LLM_PROVIDER` | `ollama` | `ollama` or `openai` |
 | `OLLAMA_MODEL` / `OLLAMA_BASE_URL` | `llama3.2` / `http://localhost:11434` | Ollama model and server |
@@ -148,6 +162,8 @@ All settings come from environment variables or `.env`:
 - **Small chunks with overlap.** 500-character chunks keep the context focused; the 100-character overlap keeps sentences near a boundary intact.
 - **Top 4 chunks.** A short context is easier for a small local model to use and keeps citations precise.
 - **Similarity threshold.** Vectors are normalized, so FAISS inner product is cosine similarity. Weak matches below 0.25 are dropped, which lets DocCite answer "I don't know" instead of citing an unrelated page.
+- **Hybrid search.** Small embedding models miss short questions worded differently from the text. BM25 catches exact terms (with stopwords removed and light stemming), and reciprocal rank fusion (k = 60) merges both rankings without having to calibrate their scores against each other. A keyword-only match still has to get past the LLM, which refuses when the chunk doesn't answer the question.
+- **Temperature 0.** Grounded answers should be repeatable, and it makes the evaluation reproducible.
 - **Page-level metadata.** Chunks never cross pages, so every citation points at one page.
 - **Ollama by default.** Runs without an API key or sending documents to a third party.
 
@@ -158,11 +174,12 @@ src/
   api.py        FastAPI app: /, /ingest, /ask, /health
   ingest.py     PDF text extraction and chunking
   embed.py      Embeddings and the FAISS store (atomic, locked writes)
-  retrieve.py   Similarity search over the store
+  keywords.py   BM25 keyword scoring for hybrid search
+  retrieve.py   Hybrid search over the store
   answer.py     Grounded prompting for Ollama and OpenAI
   config.py     Settings from the environment
   static/       Web UI
-eval/           Sample PDF, 15 question/page pairs and the eval script
+eval/           Sample PDF, 15 question/page pairs, 18 unanswerable questions and the eval script
 scripts/        Demo GIF recorder
 tests/          Pytest suite (LLM and embeddings mocked)
 ```
@@ -191,6 +208,7 @@ The answers in the GIF come from the running app. Only the loading waits are sho
 
 - Scanned PDFs need OCR; DocCite only reads embedded text.
 - Character chunking is simple and can split sentences.
-- Citations depend on retrieval quality and the similarity threshold.
+- Citations list every retrieved page, not only the one the answer came from.
+- A question whose answer is the fallback sentence itself is reported as "I don't know".
 - No authentication, per-user separation or upload size limits; it is meant to run locally.
 - The evaluation checks cited pages, not answer correctness.
