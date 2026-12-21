@@ -1,6 +1,6 @@
 # DocCite
 
-[![tests](https://github.com/VEDANg04/notes-qa/actions/workflows/tests.yml/badge.svg)](https://github.com/VEDANg04/notes-qa/actions/workflows/tests.yml)
+[![tests](https://github.com/VEDANg04/DocCite/actions/workflows/tests.yml/badge.svg)](https://github.com/VEDANg04/DocCite/actions/workflows/tests.yml)
 
 A small Retrieval-Augmented Generation service for asking questions about uploaded PDFs. Answers are grounded in retrieved PDF text and returned with source file and page citations.
 
