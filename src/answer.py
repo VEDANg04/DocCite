@@ -11,6 +11,18 @@ SYSTEM_PROMPT = (
 )
 
 
+class LLMUnavailableError(RuntimeError):
+    """The configured LLM provider could not be reached or returned an error."""
+
+
+def is_unknown_answer(text: str) -> bool:
+    """Return True when the model gave the fallback answer, allowing quote and punctuation drift."""
+    def normalize(value: str) -> str:
+        return value.replace("\u2019", "'").strip().strip('"\'').rstrip(".").strip().lower()
+
+    return normalize(text) == normalize(UNKNOWN_ANSWER)
+
+
 def answer_question(question: str, chunks: list[dict], provider: str | None = None) -> str:
     if not chunks:
         return UNKNOWN_ANSWER
@@ -23,11 +35,16 @@ def answer_question(question: str, chunks: list[dict], provider: str | None = No
         import ollama
 
         client = ollama.Client(host=settings.ollama_base_url)
-        response = client.chat(
-            model=settings.ollama_model,
-            messages=[{"role": "system", "content": SYSTEM_PROMPT},
-                      {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {question}"}],
-        )
+        try:
+            response = client.chat(
+                model=settings.ollama_model,
+                messages=[{"role": "system", "content": SYSTEM_PROMPT},
+                          {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {question}"}],
+            )
+        except Exception as exc:
+            raise LLMUnavailableError(
+                f"Could not get an answer from Ollama at {settings.ollama_base_url}: {exc}"
+            ) from exc
         return response["message"]["content"].strip()
     if selected_provider == "openai":
         from openai import OpenAI
@@ -35,10 +52,13 @@ def answer_question(question: str, chunks: list[dict], provider: str | None = No
         key = settings.openai_api_key or os.getenv("OPENAI_API_KEY")
         if not key:
             raise ValueError("OPENAI_API_KEY is required when LLM_PROVIDER=openai")
-        response = OpenAI(api_key=key).chat.completions.create(
-            model=settings.openai_model,
-            messages=[{"role": "system", "content": SYSTEM_PROMPT},
-                      {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {question}"}],
-        )
+        try:
+            response = OpenAI(api_key=key).chat.completions.create(
+                model=settings.openai_model,
+                messages=[{"role": "system", "content": SYSTEM_PROMPT},
+                          {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {question}"}],
+            )
+        except Exception as exc:
+            raise LLMUnavailableError(f"Could not get an answer from OpenAI: {exc}") from exc
         return (response.choices[0].message.content or UNKNOWN_ANSWER).strip()
     raise ValueError("LLM_PROVIDER must be 'ollama' or 'openai'")

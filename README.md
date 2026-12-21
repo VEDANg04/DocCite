@@ -50,7 +50,9 @@ The response has the answer and the pages it came from. Its shape is:
 {"answer": "...", "sources": [{"file_name": "notes.pdf", "page_number": 1}]}
 ```
 
-If nothing in the PDFs matches, the answer is "I don't know based on the provided documents."
+If nothing in the PDFs matches, the answer is "I don't know based on the provided documents." and `sources` is empty. If the LLM can't be reached, `/ask` returns HTTP 503.
+
+Uploading a PDF with the same file name again replaces its old chunks; uploading the identical file again is skipped. If any PDF in an upload can't be read, the request fails with HTTP 400 and none of its files are saved or indexed.
 
 `GET /health` checks service status. Upload your own PDFs the same way, replacing `eval/notes.pdf`. Keep the API running and run the citation evaluation in a third terminal:
 
