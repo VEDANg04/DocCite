@@ -1,5 +1,7 @@
 # notes-qa
 
+[![tests](https://github.com/VEDANg04/notes-qa/actions/workflows/tests.yml/badge.svg)](https://github.com/VEDANg04/notes-qa/actions/workflows/tests.yml)
+
 A small Retrieval-Augmented Generation service for asking questions about uploaded PDFs. Answers are grounded in retrieved PDF text and returned with source file and page citations.
 
 ## Architecture
@@ -41,6 +43,14 @@ curl -X POST http://localhost:8000/ask \
   -H 'Content-Type: application/json' \
   -d '{"question":"When is the project meeting?"}'
 ```
+
+The response has the answer and the pages it came from. Its shape is:
+
+```json
+{"answer": "...", "sources": [{"file_name": "notes.pdf", "page_number": 1}]}
+```
+
+If nothing in the PDFs matches, the answer is "I don't know based on the provided documents."
 
 `GET /health` checks service status. Upload your own PDFs the same way, replacing `eval/notes.pdf`. Keep the API running and run the citation evaluation in a third terminal:
 
