@@ -10,6 +10,11 @@ import faiss
 import numpy as np
 from sentence_transformers import SentenceTransformer
 
+from src.keywords import BM25
+
+# Reciprocal rank fusion constant: 60 is the value from the original RRF paper and the common default.
+RRF_K = 60
+
 
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
     """Write data to a temp file next to path, then rename it into place."""
@@ -22,8 +27,10 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
 
 
 class VectorStore:
-    def __init__(self, model_name: str, index_path: Path, metadata_path: Path):
+    def __init__(self, model_name: str, index_path: Path, metadata_path: Path, hybrid: bool = True):
         self.model = SentenceTransformer(model_name)
+        self.hybrid = hybrid
+        self._bm25: BM25 | None = None
         self.index_path = index_path
         self.metadata_path = metadata_path
         self.index = None
@@ -43,6 +50,7 @@ class VectorStore:
                     )
                 self.index = index
                 self.records = records
+                self._bm25 = None
 
     def file_hash(self, file_name: str) -> str | None:
         """Return the stored content hash of an indexed file, or None if it is not indexed."""
@@ -79,6 +87,7 @@ class VectorStore:
                 self.index.add(vectors)
                 self.records.extend(chunks)
             if stale or vectors is not None:
+                self._bm25 = None
                 self._save()
 
     def _save(self) -> None:
@@ -88,7 +97,20 @@ class VectorStore:
         _atomic_write_bytes(self.index_path, index_bytes)
         _atomic_write_bytes(self.metadata_path, metadata_bytes)
 
+    def _keyword_index(self) -> BM25:
+        """The BM25 index over the current records, rebuilt lazily after a change. Call with the lock held."""
+        if self._bm25 is None:
+            self._bm25 = BM25([record["text"] for record in self.records])
+        return self._bm25
+
     def search(self, question: str, top_k: int, threshold: float) -> list[dict]:
+        """Return up to top_k chunks for the question, best first.
+
+        Vector only: chunks whose cosine similarity is at least threshold.
+        Hybrid (the default): a chunk also qualifies when it shares a keyword with the
+        question, and the two rankings are merged with reciprocal rank fusion. Each result
+        carries its cosine similarity as score and its BM25 score as keyword_score.
+        """
         with self._lock:
             if self.index is None or self.index.ntotal == 0:
                 return []
@@ -97,10 +119,29 @@ class VectorStore:
         with self._lock:
             if self.index is None or self.index.ntotal == 0:
                 return []
-            scores, indices = self.index.search(vector, top_k)
-            results = []
-            for score, idx in zip(scores[0], indices[0]):
-                if idx < 0 or float(score) < threshold:
-                    continue
-                results.append({**self.records[int(idx)], "score": float(score)})
-            return results
+            if not self.hybrid:
+                scores, indices = self.index.search(vector, top_k)
+                return [
+                    {**self.records[int(idx)], "score": float(score)}
+                    for score, idx in zip(scores[0], indices[0])
+                    if idx >= 0 and float(score) >= threshold
+                ]
+
+            # Score every chunk both ways. The flat index already compares the question
+            # with every vector, so asking for all of them costs only the sort.
+            total = self.index.ntotal
+            scores, indices = self.index.search(vector, total)
+            dense = {int(idx): float(score) for score, idx in zip(scores[0], indices[0]) if idx >= 0}
+            keyword = self._keyword_index().scores(question)
+
+            dense_ranked = [idx for idx, score in sorted(dense.items(), key=lambda item: -item[1]) if score >= threshold]
+            keyword_ranked = sorted((idx for idx in range(total) if keyword[idx] > 0), key=lambda idx: -keyword[idx])
+            fused: dict[int, float] = {}
+            for ranking in (dense_ranked, keyword_ranked):
+                for rank, idx in enumerate(ranking):
+                    fused[idx] = fused.get(idx, 0.0) + 1.0 / (RRF_K + rank + 1)
+            best = sorted(fused, key=lambda idx: (-fused[idx], -dense.get(idx, 0.0)))[:top_k]
+            return [
+                {**self.records[idx], "score": dense.get(idx, 0.0), "keyword_score": keyword[idx]}
+                for idx in best
+            ]

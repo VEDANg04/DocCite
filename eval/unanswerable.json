@@ -1,0 +1,20 @@
+[
+  {"question": "What is the project budget?"},
+  {"question": "Who is the CEO of the company?"},
+  {"question": "Which programming language is the web frontend written in?"},
+  {"question": "What is the capital of France?"},
+  {"question": "How long does the review meeting last?"},
+  {"question": "Which database stores user accounts?"},
+  {"question": "Who will present at the meeting?"},
+  {"question": "What time does the review end?"},
+  {"question": "Which cloud provider hosts the service?"},
+  {"question": "How many people are on the team?"},
+  {"question": "What is Mira Patel's email address?"},
+  {"question": "Which GPU does the service need?"},
+  {"question": "What is the maximum upload size?"},
+  {"question": "Which port does the API listen on?"},
+  {"question": "What OCR engine is used for scanned PDFs?"},
+  {"question": "When was the project started?"},
+  {"question": "What license is the code released under?"},
+  {"question": "How much does OpenAI cost per request?"}
+]

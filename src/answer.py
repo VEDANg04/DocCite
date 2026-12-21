@@ -40,6 +40,7 @@ def answer_question(question: str, chunks: list[dict], provider: str | None = No
                 model=settings.ollama_model,
                 messages=[{"role": "system", "content": SYSTEM_PROMPT},
                           {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {question}"}],
+                options={"temperature": 0},  # deterministic, grounded answers
             )
         except Exception as exc:
             raise LLMUnavailableError(
@@ -57,6 +58,7 @@ def answer_question(question: str, chunks: list[dict], provider: str | None = No
                 model=settings.openai_model,
                 messages=[{"role": "system", "content": SYSTEM_PROMPT},
                           {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {question}"}],
+                temperature=0,
             )
         except Exception as exc:
             raise LLMUnavailableError(f"Could not get an answer from OpenAI: {exc}") from exc

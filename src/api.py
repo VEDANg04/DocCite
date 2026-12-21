@@ -26,7 +26,7 @@ def get_store():
         with _store_lock:
             if _store is None:
                 settings.data_dir.mkdir(parents=True, exist_ok=True)
-                _store = create_store(settings.data_dir, settings.embedding_model)
+                _store = create_store(settings.data_dir, settings.embedding_model, settings.hybrid_search)
     return _store
 
 
