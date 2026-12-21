@@ -29,6 +29,13 @@ def test_health_endpoint():
     assert client.get("/health").json() == {"status": "ok"}
 
 
+def test_home_serves_web_ui():
+    response = TestClient(api.app).get("/")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    assert "DocCite" in response.text
+
+
 def test_ingest_uploads_pdf_and_indexes_chunks(monkeypatch, tmp_path, fixture_pdf):
     store = FakeStore()
     monkeypatch.setattr(api, "get_store", lambda: store)

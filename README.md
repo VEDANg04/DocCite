@@ -1,90 +1,196 @@
 # DocCite
 
 [![tests](https://github.com/VEDANg04/DocCite/actions/workflows/tests.yml/badge.svg)](https://github.com/VEDANg04/DocCite/actions/workflows/tests.yml)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
+![FastAPI](https://img.shields.io/badge/API-FastAPI-009688)
+![FAISS](https://img.shields.io/badge/vectors-FAISS-orange)
 
-A small Retrieval-Augmented Generation service for asking questions about uploaded PDFs. Answers are grounded in retrieved PDF text and returned with source file and page citations.
+**Ask questions about your PDFs and get answers that cite the exact file and page.**
 
-## Architecture
+DocCite is a retrieval-augmented generation (RAG) service. It reads your PDFs, indexes them in a FAISS vector store and answers questions with a local LLM (Ollama) or OpenAI. The model may only answer from the retrieved text, and every answer comes back with its sources. When the documents don't contain the answer, DocCite says so instead of guessing.
 
-```text
-PDF upload -> pypdf page extraction -> overlapping text chunks
-                                      -> Sentence Transformers embeddings
-                                      -> FAISS index + metadata.json
+![DocCite demo: uploading a PDF and asking questions with cited pages](docs/demo.gif)
 
-Question -> same embedding model -> top 4 FAISS matches -> Ollama or OpenAI
-                                                         -> answer + file/page citations
+<sub>Recorded from the live app with `llama3.2` on Ollama; loading waits are shortened.</sub>
+
+## Highlights
+
+- **Grounded answers with citations.** Each answer lists the file name and page number it came from.
+- **Says "I don't know".** If nothing relevant is retrieved, or the model can't answer from the context, it returns a fixed fallback with no sources.
+- **Local first.** Runs fully offline with Ollama (`llama3.2` by default); OpenAI is one setting away.
+- **Safe ingestion.** Re-uploading an identical PDF is skipped, a changed PDF replaces its old chunks, and a batch with one unreadable PDF saves nothing. Index writes are atomic and locked, so concurrent uploads can't corrupt it.
+- **Measured.** An evaluation script checks that answers cite the expected page for 15 known questions: currently 12/15 (80%).
+- **Tested and containerized.** Pytest suite with a mocked LLM, GitHub Actions CI and a Docker Compose setup.
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph Ingest["Ingest: POST /ingest"]
+        A[PDF upload] --> B[pypdf<br/>page text]
+        B --> C[Overlapping chunks<br/>500 chars, 100 overlap]
+        C --> D[all-MiniLM-L6-v2<br/>embeddings]
+    end
+
+    D --> E[(FAISS index<br/>+ metadata.json<br/>file, page, hash)]
+
+    subgraph Ask["Ask: POST /ask"]
+        F[Question] --> G[Embed question]
+        G --> H[Top 4 chunks<br/>cosine ≥ 0.25]
+        H --> I[LLM: Ollama or OpenAI<br/>answer only from context]
+        I --> J[Answer + file/page<br/>citations]
+    end
+
+    E --> H
 ```
 
-## Setup
+1. **Ingest.** `pypdf` extracts text page by page. Each page is split into overlapping character chunks, so every chunk keeps the file name and page it came from.
+2. **Index.** `sentence-transformers/all-MiniLM-L6-v2` turns each chunk into a normalized vector. FAISS stores the vectors for inner-product (cosine) search; `metadata.json` stores the text, file, page and file hash.
+3. **Retrieve.** The question is embedded with the same model. The top 4 chunks above a 0.25 similarity threshold become the context.
+4. **Answer.** The LLM gets a system prompt that allows answers only from that context. The API returns the answer with the unique file/page pairs of the chunks it used.
 
-Requires Python 3.11+ and a running Ollama server by default.
+## Quickstart
+
+You need Python 3.11+ and [Ollama](https://ollama.com/download) running locally.
 
 ```sh
-python -m venv .venv
-source .venv/bin/activate
+git clone https://github.com/VEDANg04/DocCite.git
+cd DocCite
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
 ollama pull llama3.2
 uvicorn src.api:app --reload
 ```
 
-Install and start [Ollama](https://ollama.com/download) before running these commands. Its default model is `llama3.2`; `ollama pull llama3.2` downloads it. Sentence Transformers downloads `all-MiniLM-L6-v2` on first ingestion, so that first run needs network access.
+Open **http://localhost:8000** to upload PDFs and ask questions in the browser. The interactive API docs are at http://localhost:8000/docs.
 
-In another terminal, upload the included evaluation PDF:
+The embedding model downloads on first use, so the first upload needs network access.
+
+### With Docker
+
+```sh
+cp .env.example .env
+# Ollama on the host machine: set OLLAMA_BASE_URL=http://host.docker.internal:11434 in .env
+docker compose up --build
+```
+
+### With OpenAI instead of Ollama
+
+Set these in `.env`. The key is read from the environment and never stored in code.
+
+```sh
+LLM_PROVIDER=openai
+OPENAI_API_KEY=sk-...
+OPENAI_MODEL=gpt-4o-mini
+```
+
+## API
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/` | Web UI for uploading PDFs and asking questions |
+| `POST` | `/ingest` | Upload one or more PDFs (multipart field `files`) |
+| `POST` | `/ask` | Ask a question: `{"question": "..."}` |
+| `GET` | `/health` | Service status |
+
+Upload the sample PDF and ask a question from the command line:
 
 ```sh
 curl -F 'files=@eval/notes.pdf' http://localhost:8000/ingest
-```
+# {"files": 1, "chunks": 3}
 
-Ask a question:
-
-```sh
 curl -X POST http://localhost:8000/ask \
   -H 'Content-Type: application/json' \
-  -d '{"question":"When is the project meeting?"}'
+  -d '{"question": "When is the project meeting?"}'
+# Example response (wording depends on the model):
+# {"answer": "The project meeting is on Tuesday at 14:00 in Room 4.",
+#  "sources": [{"file_name": "notes.pdf", "page_number": 1}]}
 ```
 
-The response has the answer and the pages it came from. Its shape is:
+| Situation | Response |
+| --- | --- |
+| Nothing relevant in the PDFs | `"I don't know based on the provided documents."` with empty `sources` |
+| Same file uploaded again | Skipped (0 new chunks) |
+| Changed file with the same name | Old chunks replaced |
+| Any PDF in a batch unreadable | HTTP 400, nothing saved or indexed |
+| LLM unreachable | HTTP 503 |
 
-```json
-{"answer": "...", "sources": [{"file_name": "notes.pdf", "page_number": 1}]}
-```
+## Evaluation
 
-If nothing in the PDFs matches, the answer is "I don't know based on the provided documents." and `sources` is empty. If the LLM can't be reached, `/ask` returns HTTP 503.
-
-Uploading a PDF with the same file name again replaces its old chunks; uploading the identical file again is skipped. If any PDF in an upload can't be read, the request fails with HTTP 400 and none of its files are saved or indexed.
-
-`GET /health` checks service status. Upload your own PDFs the same way, replacing `eval/notes.pdf`. Keep the API running and run the citation evaluation in a third terminal:
+`eval/qa.json` holds 15 questions about `eval/notes.pdf`, each with the page that should be cited. With the API running and the sample PDF ingested:
 
 ```sh
 python eval/run_eval.py
 ```
 
-The evaluation requires `eval/notes.pdf` to be ingested first. It calls the running API and prints the measured share of expected file/page citations.
+**Current result: 12/15 (80%) correct cited pages** with `llama3.2` (Ollama) and `all-MiniLM-L6-v2`, measured on 2026-12-21. All three misses are questions where the model answered "I don't know" even though the right page was retrieved: chunk overlap, vector storage, and the fallback sentence itself.
 
-To use the OpenAI API, set `LLM_PROVIDER=openai` and `OPENAI_API_KEY` in `.env`. The key is read from the environment and is not stored in the source code. The embedding model is downloaded by Sentence Transformers on first use.
+Set `DOCCITE_URL` to evaluate a different API URL. The evaluation scores citations (file and page), not the wording of answers.
 
-Docker: copy `.env.example` to `.env`, set any needed values, then run `docker compose up --build`. For Ollama running on the host, use `OLLAMA_BASE_URL=http://host.docker.internal:11434` in `.env`.
+## Configuration
+
+All settings come from environment variables or `.env`:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CHUNK_SIZE` / `CHUNK_OVERLAP` | `500` / `100` | Characters per chunk and overlap between chunks |
+| `TOP_K` | `4` | Chunks passed to the LLM |
+| `SIMILARITY_THRESHOLD` | `0.25` | Minimum cosine similarity for a chunk to count |
+| `EMBEDDING_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Sentence Transformers model |
+| `LLM_PROVIDER` | `ollama` | `ollama` or `openai` |
+| `OLLAMA_MODEL` / `OLLAMA_BASE_URL` | `llama3.2` / `http://localhost:11434` | Ollama model and server |
+| `OPENAI_MODEL` / `OPENAI_API_KEY` | `gpt-4o-mini` / empty | OpenAI model and key |
+| `DATA_DIR` | `data` | Where the index, metadata and uploads are stored |
 
 ## Design choices
 
-- **Chunk size: 500 characters, overlap: 100.** Small chunks keep retrieved context focused; overlap preserves sentences near boundaries. Both values are configurable.
-- **Top-k: 4.** A short context is easier for a local model to use and explain. It is configurable.
-- **Similarity threshold: 0.25.** Similarities use normalized vectors and FAISS inner product (cosine similarity). Matches below the configured threshold are omitted; adjust it against your PDFs. Threshold is configurable.
-- **Metadata:** each indexed chunk stores the original upload filename and one-based PDF page number in `metadata.json`.
-- **Storage:** FAISS vectors live in `data/index.faiss`; metadata and uploaded PDFs live under `data/`.
-- **LLM:** Ollama is the default for local inference. OpenAI is the optional API-key provider.
+- **Small chunks with overlap.** 500-character chunks keep the context focused; the 100-character overlap keeps sentences near a boundary intact.
+- **Top 4 chunks.** A short context is easier for a small local model to use and keeps citations precise.
+- **Similarity threshold.** Vectors are normalized, so FAISS inner product is cosine similarity. Weak matches below 0.25 are dropped, which lets DocCite answer "I don't know" instead of citing an unrelated page.
+- **Page-level metadata.** Chunks never cross pages, so every citation points at one page.
+- **Ollama by default.** Runs without an API key or sending documents to a third party.
 
-## Tests and evaluation
+## Project structure
 
-Run tests with `pytest`. The API tests mock the LLM; the chunking and retrieval tests use a tiny generated PDF fixture.
+```text
+src/
+  api.py        FastAPI app: /, /ingest, /ask, /health
+  ingest.py     PDF text extraction and chunking
+  embed.py      Embeddings and the FAISS store (atomic, locked writes)
+  retrieve.py   Similarity search over the store
+  answer.py     Grounded prompting for Ollama and OpenAI
+  config.py     Settings from the environment
+  static/       Web UI
+eval/           Sample PDF, 15 question/page pairs and the eval script
+scripts/        Demo GIF recorder
+tests/          Pytest suite (LLM and embeddings mocked)
+```
 
-Set `DOCCITE_URL` to evaluate a different local API URL. Edit `eval/qa.json` to match other evaluation PDFs.
+## Tests
+
+```sh
+pytest
+```
+
+The API tests mock the LLM, and the store tests use a tiny fake embedder with generated PDFs, so the suite runs offline in seconds. CI runs it on every push.
+
+## Recording the demo GIF
+
+`scripts/record_demo.py` drives the web UI in a headless browser and saves `docs/demo.gif`. Start DocCite with a working LLM, then:
+
+```sh
+pip install playwright pillow
+playwright install chromium
+python scripts/record_demo.py
+```
+
+The answers in the GIF come from the running app. Only the loading waits are shortened, so a slow local model doesn't make the GIF long.
 
 ## Limitations
 
-- Scanned PDFs need OCR; this project only extracts embedded PDF text.
-- Character chunking is intentionally simple and may split sentences.
-- Citation correctness depends on retrieval quality and the similarity threshold.
-- This is a small local service without authentication, user separation, or upload-size limits.
-- Evaluation checks citation file/page only; it does not score answer wording or factual accuracy.
+- Scanned PDFs need OCR; DocCite only reads embedded text.
+- Character chunking is simple and can split sentences.
+- Citations depend on retrieval quality and the similarity threshold.
+- No authentication, per-user separation or upload size limits; it is meant to run locally.
+- The evaluation checks cited pages, not answer correctness.
